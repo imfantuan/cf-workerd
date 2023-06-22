@@ -22,6 +22,7 @@
 #include <kj/map.h>
 #include <kj/mutex.h>
 #include <atomic>
+#include <string>
 
 #if _WIN32
 #define strncasecmp _strnicmp
@@ -60,6 +61,41 @@ namespace workerd {
   } while (false);
 // Version of `SQLITE_CALL` that can be called after inspecting the error code, in case some codes
 // aren't really errors.
+
+#define VALUE_GATE(variable, maybeNull, ...) do { \
+    bool valid = false;                           \
+    if (maybeNull == nullptr) { \
+      KJ_IF_MAYBE(value, variable) { \
+        const std::string validValues[] = { __VA_ARGS__ }; \
+        const size_t numValues = sizeof(validValues) / sizeof(validValues[0]); \
+        for (size_t i = 0; i < numValues; ++i) { \
+          if (*value == validValues[i]) { \
+            valid = true; \
+            break; \
+          } \
+        } \
+        if (!valid) { \
+            return false; \
+        } \
+      } \
+    } else { \
+      KJ_IF_MAYBE(value, variable) { \
+        const std::string validValues[] = { maybeNull, __VA_ARGS__ }; \
+        const size_t numValues = sizeof(validValues) / sizeof(validValues[0]); \
+        for (size_t i = 0; i < numValues; ++i) { \
+          if (*value == validValues[i]) { \
+            valid = true; \
+            break; \
+          } \
+        } \
+      } \
+      if (!valid) { \
+          return false; \
+      } \
+    }  \
+  } while (false)
+// Check whether a kj::Maybe<kj::StringPtr> is one of a set of allowed values (the first of which may be `nullptr`).
+// This returns false if the value is not matched, otherwise continues on as normal.
 
 namespace {
 
@@ -434,7 +470,7 @@ kj::Own<sqlite3_stmt> SqliteDatabase::prepareSql(
 
 bool SqliteDatabase::isAuthorized(int actionCode,
     kj::Maybe<kj::StringPtr> param1, kj::Maybe<kj::StringPtr> param2,
-    kj::Maybe<kj::StringPtr> dbName, kj::Maybe<kj::StringPtr> triggerName) {
+    kj::Maybe<kj::StringPtr> param3, kj::Maybe<kj::StringPtr> triggerName) {
   Regulator& regulator = KJ_UNWRAP_OR(currentRegulator, {
     // We're not currently preparing a statement, so we didn't expect the authorizer callback to
     // run. We blanket-deny in this case as a precaution.
@@ -457,16 +493,6 @@ bool SqliteDatabase::isAuthorized(int actionCode,
     }
   }
 
-  KJ_IF_MAYBE(d, dbName) {
-    if (*d == "temp"_kj) {
-      return isAuthorizedTemp(actionCode, param1, param2, regulator);
-    } else if (*d != "main"_kj) {
-      // We don't allow opening multiple databases (except for 'main' and the 'temp'
-      // temporary database), as our storage engine is not designed to track multiple
-      // files on-disk.
-      return false;
-    }
-  }
 
   if (&regulator == &TRUSTED) {
     // Everything is allowed for trusted queries.
@@ -478,6 +504,7 @@ bool SqliteDatabase::isAuthorized(int actionCode,
     // Stuff that is (sometimes) allowed
 
     case SQLITE_SELECT             :   /* NULL            NULL            */
+      VALUE_GATE(param3, nullptr, "main"_kj);
       // Yes, SELECT statements are allowed. (Note that if the SELECT names any tables, a separate
       // SQLITE_READ will be authorized for each one.)
       KJ_ASSERT(param1 == nullptr);
@@ -492,44 +519,47 @@ bool SqliteDatabase::isAuthorized(int actionCode,
     case SQLITE_CREATE_VIEW        :   /* View Name       NULL            */
     case SQLITE_DROP_VIEW          :   /* View Name       NULL            */
     case SQLITE_REINDEX            :   /* Index Name      NULL            */
+      VALUE_GATE(param3, nullptr, "main"_kj);
       KJ_ASSERT(param2 == nullptr);
       return regulator.isAllowedName(KJ_ASSERT_NONNULL(param1));
 
     case SQLITE_ALTER_TABLE        :   /* Database Name   Table Name      */
-      // Why is the database name passed redundantly here? Weird.
-      KJ_ASSERT(KJ_ASSERT_NONNULL(param1) == "main"_kj);
+      VALUE_GATE(param1, "main"_kj); // NOTE, expect dbName on param1 here
       return regulator.isAllowedName(KJ_ASSERT_NONNULL(param2));
 
     case SQLITE_READ               :   /* Table Name      Column Name     */
     case SQLITE_UPDATE             :   /* Table Name      Column Name     */
+      VALUE_GATE(param3, nullptr, "main"_kj, "temp"_kj);
       return regulator.isAllowedName(KJ_ASSERT_NONNULL(param1));
 
     case SQLITE_CREATE_INDEX       :   /* Index Name      Table Name      */
     case SQLITE_DROP_INDEX         :   /* Index Name      Table Name      */
     case SQLITE_CREATE_TRIGGER     :   /* Trigger Name    Table Name      */
     case SQLITE_DROP_TRIGGER       :   /* Trigger Name    Table Name      */
+      VALUE_GATE(param3, nullptr, "main"_kj);
       return regulator.isAllowedName(KJ_ASSERT_NONNULL(param1)) &&
              regulator.isAllowedName(KJ_ASSERT_NONNULL(param2));
 
     case SQLITE_TRANSACTION        :   /* Operation       NULL            */
+      VALUE_GATE(param3, nullptr, "main"_kj);
       {
         // Verify param1 is one of the values we expect.
-        kj::StringPtr op = KJ_ASSERT_NONNULL(param1);
-        KJ_ASSERT(op == "BEGIN" || op == "ROLLBACK" || op == "COMMIT", op);
+        VALUE_GATE(param1, "BEGIN"_kj, "ROLLBACK"_kj, "COMMIT"_kj);
       }
       KJ_ASSERT(param2 == nullptr);
       return regulator.allowTransactions();
 
     case SQLITE_SAVEPOINT          :   /* Operation       Savepoint Name  */
+      VALUE_GATE(param3, nullptr, "main"_kj);
       {
         // Verify param1 is one of the values we expect.
-        kj::StringPtr op = KJ_ASSERT_NONNULL(param1);
-        KJ_ASSERT(op == "BEGIN" || op == "ROLLBACK" || op == "RELEASE", op);
+        VALUE_GATE(param1, "BEGIN"_kj, "ROLLBACK"_kj, "RELEASE"_kj);
       }
       return regulator.allowTransactions() &&
           regulator.isAllowedName(KJ_ASSERT_NONNULL(param2));
 
     case SQLITE_PRAGMA             :   /* Pragma Name     1st arg or NULL */
+      VALUE_GATE(param3, nullptr, "main"_kj);
       // We currently only permit a few pragmas.
       {
         kj::StringPtr pragma = KJ_ASSERT_NONNULL(param1);
@@ -597,6 +627,7 @@ bool SqliteDatabase::isAuthorized(int actionCode,
       return false;
 
     case SQLITE_FUNCTION           :   /* NULL            Function Name   */
+      VALUE_GATE(param3, nullptr, "main"_kj);
       {
         static const kj::HashSet<kj::StringPtr> allowSet = []() {
           kj::HashSet<kj::StringPtr> result;
@@ -615,6 +646,7 @@ bool SqliteDatabase::isAuthorized(int actionCode,
     case SQLITE_DROP_VTABLE        :   /* Table Name      Module Name     */
       // Virtual tables are tables backed by some native-code callbacks. We don't support these except for FTS5 (Full Text Search) https://www.sqlite.org/fts5.html
       {
+        VALUE_GATE(param3, nullptr, "main"_kj);
         KJ_IF_MAYBE (moduleName, param2) {
           if (*moduleName == "fts5") {
             return true;
@@ -642,6 +674,7 @@ bool SqliteDatabase::isAuthorized(int actionCode,
       return false;
 
     case SQLITE_RECURSIVE          :   /* NULL            NULL            */
+      VALUE_GATE(param3, nullptr, "main"_kj);
       // Recursive select, this is fine.
       return true;
 
@@ -651,20 +684,6 @@ bool SqliteDatabase::isAuthorized(int actionCode,
 
     default:
       KJ_LOG(WARNING, "unknown SQLite action", actionCode);
-      return false;
-  }
-}
-
-// Temp databases have very restricted operations
-bool SqliteDatabase::isAuthorizedTemp(int actionCode,
-    const kj::Maybe<kj::StringPtr> &param1, const kj::Maybe<kj::StringPtr> &param2,
-    Regulator &regulator) {
-
-  switch (actionCode) {
-    case SQLITE_READ               :   /* Table Name      Column Name     */
-    case SQLITE_UPDATE             :   /* Table Name      Column Name     */
-      return regulator.isAllowedName(KJ_ASSERT_NONNULL(param1));
-    default:
       return false;
   }
 }
@@ -698,11 +717,11 @@ void SqliteDatabase::setupSecurity() {
   SQLITE_CALL_NODB(sqlite3_set_authorizer(db,
       [](void* userdata, int actionCode,
          const char* param1, const char* param2,
-         const char* dbName, const char* triggerName) {
+         const char* param3, const char* triggerName) {
     try {
       return reinterpret_cast<SqliteDatabase*>(userdata)
           ->isAuthorized(actionCode, toMaybeString(param1), toMaybeString(param2),
-                        toMaybeString(dbName), toMaybeString(triggerName))
+                        toMaybeString(param3), toMaybeString(triggerName))
           ? SQLITE_OK : SQLITE_DENY;
     } catch (kj::Exception& e) {
       // We'll crash if we throw to SQLite. Instead, log the error and deny.
