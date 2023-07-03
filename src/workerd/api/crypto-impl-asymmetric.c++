@@ -519,6 +519,16 @@ ImportAsymmetricResult importAsymmetric(jsg::Lock& js, kj::StringPtr format,
 
 }  // namespace
 
+EVP_PKEY* CryptoKey::getEvpPkeyIfAsymmetric(const CryptoKey* key) {
+  KJ_IF_MAYBE(keyImpl, kj::dynamicDowncastIfAvailable<const AsymmetricKey>(*key->impl)) {
+    auto pKey = keyImpl->getEvpPkey();
+    JSG_REQUIRE(pKey != nullptr, Error, "could not find public/private key");
+    return pKey;
+  }
+
+  JSG_FAIL_REQUIRE(Error, "called on wrong key");
+}
+
 // =====================================================================================
 // RSASSA-PKCS1-V1_5, RSA-PSS, RSA-OEAP, RSA-RAW
 
@@ -1332,7 +1342,7 @@ public:
 
     JSG_REQUIRE(getAlgorithm().which() == publicKey->getAlgorithm().which(), DOMInvalidAccessError,
         "Base ", getAlgorithmName(), " private key cannot be used to derive a "
-        "key from a peer ", getAlgorithmName(), " public key");
+        "key from a peer ", publicKey->getAlgorithmName(), " public key");
 
     JSG_REQUIRE(getAlgorithmName() == publicKey->getAlgorithmName(), DOMInvalidAccessError,
         "Private key for derivation is using \"", getAlgorithmName(),
@@ -2055,7 +2065,7 @@ public:
 
     JSG_REQUIRE(getAlgorithm().which() == publicKey->getAlgorithm().which(), DOMInvalidAccessError,
         "Base ", getAlgorithmName(), " private key cannot be used to derive a "
-        "key from a peer ", getAlgorithmName(), " public key");
+        "key from a peer ", publicKey->getAlgorithmName(), " public key");
 
     JSG_REQUIRE(getAlgorithmName() == publicKey->getAlgorithmName(), DOMInvalidAccessError,
         "Private key for derivation is using \"", getAlgorithmName(),
