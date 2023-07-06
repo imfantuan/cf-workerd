@@ -8,7 +8,6 @@
 // This file contains misc utility functions used elsewhere.
 
 #include <kj/debug.h>
-#include <kj/string.h>
 #include <kj/exception.h>
 #include <v8.h>
 #include <typeinfo>
@@ -411,6 +410,7 @@ v8::Local<v8::String> newExternalTwoByteString(Lock& js, kj::ArrayPtr<const uint
 // Note that these intentionally do not use the v8Str naming convention like the other
 // string methods because it needs to be absolutely clear that these use external buffers
 // that are not owned by the v8 heap.
+
 
 struct Unimplemented {};
 // Use this type to mark APIs that are not implemented. Attempts to use the API will throw an

@@ -178,17 +178,6 @@ const jsg::TypeHandler<api::QueueExportedHandler>&
   return kj::downcast<JsgWorkerdIsolate::Lock>(lock).getTypeHandler<api::QueueExportedHandler>();
 }
 
-struct NoopCompilationObserver final : public jsg::CompilationObserver {
-  kj::Own<void> onEsmCompilationStart(v8::Isolate* isolate,
-      kj::StringPtr name, jsg::ModuleInfoCompileOption option) const override {
-    return kj::Own<void>();
-  }
-
-  kj::Own<void> onWasmCompilationStart(v8::Isolate* isolate, size_t codeSize) const override {
-    return kj::Own<void>();
-  }
-};
-
 Worker::Script::Source WorkerdApiIsolate::extractSource(kj::StringPtr name,
     config::Worker::Reader conf,
     Worker::ValidationErrorReporter& errorReporter,
@@ -249,7 +238,7 @@ kj::Array<Worker::Script::CompiledGlobal> WorkerdApiIsolate::compileScriptGlobal
     if (binding.isWasmModule()) ++wasmCount;
   }
 
-  auto observer = kj::refcounted<NoopCompilationObserver>();
+  auto observer = kj::refcounted<jsg::NoopCompilationObserver>();
   auto compiledGlobals = kj::heapArrayBuilder<Worker::Script::CompiledGlobal>(wasmCount);
   for (auto binding: conf.getBindings()) {
     if (binding.isWasmModule()) {
@@ -266,16 +255,15 @@ kj::Array<Worker::Script::CompiledGlobal> WorkerdApiIsolate::compileScriptGlobal
   return compiledGlobals.finish();
 }
 
-kj::Own<jsg::ModuleRegistry> WorkerdApiIsolate::compileModules(
+void WorkerdApiIsolate::compileModules(
     jsg::Lock& lockParam, config::Worker::Reader conf,
     Worker::ValidationErrorReporter& errorReporter,
     capnp::List<config::Extension>::Reader extensions) const {
   auto& lock = kj::downcast<JsgWorkerdIsolate::Lock>(lockParam);
   v8::HandleScope scope(lock.v8Isolate);
 
-  auto observer = kj::refcounted<NoopCompilationObserver>();
-  auto modules = kj::heap<jsg::ModuleRegistryImpl<JsgWorkerdIsolate_TypeWrapper>>(
-      kj::addRef(*observer));
+  auto observer = kj::refcounted<jsg::NoopCompilationObserver>();
+  auto modules = jsg::ModuleRegistryImpl<JsgWorkerdIsolate_TypeWrapper>::from(lockParam);
 
   for (auto module: conf.getModules()) {
     auto path = kj::Path::parse(module.getName());
@@ -373,8 +361,6 @@ kj::Own<jsg::ModuleRegistry> WorkerdApiIsolate::compileModules(
 
   api::registerModules(*modules, getFeatureFlags());
 
-  jsg::setModulesForResolveCallback<JsgWorkerdIsolate_TypeWrapper>(lock, modules);
-
   // todo(perf): we'd like to find a way to precompile these on server startup and use isolate
   // cloning for faster worker creation.
   for (auto extension: extensions) {
@@ -383,8 +369,6 @@ kj::Own<jsg::ModuleRegistry> WorkerdApiIsolate::compileModules(
           module.getInternal() ? jsg::ModuleRegistry::Type::INTERNAL : jsg::ModuleRegistry::Type::BUILTIN);
     }
   }
-
-  return modules;
 }
 
 class ActorIdFactoryImpl final: public ActorIdFactory {

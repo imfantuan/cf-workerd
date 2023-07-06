@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-#include "modules.h"
+#include "jsg.h"
 #include "promise.h"
 #include <kj/mutex.h>
 #include <set>

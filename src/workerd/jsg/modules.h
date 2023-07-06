@@ -4,11 +4,12 @@
 
 #pragma once
 
-#include "jsg.h"
 #include <kj/filesystem.h>
 #include <kj/map.h>
 #include <workerd/jsg/modules.capnp.h>
 #include <set>
+#include "function.h"
+#include "promise.h"
 
 namespace workerd::jsg {
 
@@ -177,6 +178,17 @@ struct CompilationObserver: public kj::Refcounted {
   // Called at the start of wasm compilation.
   // Returned value will be destroyed when module compilation finishes.
   // It is guaranteed that isolate lock is held during both invocations.
+};
+
+struct NoopCompilationObserver final : public jsg::CompilationObserver {
+  kj::Own<void> onEsmCompilationStart(v8::Isolate* isolate,
+      kj::StringPtr name, jsg::ModuleInfoCompileOption option) const override {
+    return kj::Own<void>();
+  }
+
+  kj::Own<void> onWasmCompilationStart(v8::Isolate* isolate, size_t codeSize) const override {
+    return kj::Own<void>();
+  }
 };
 
 v8::Local<v8::WasmModuleObject> compileWasmModule(jsg::Lock& js,
@@ -369,9 +381,32 @@ public:
 };
 
 template <typename TypeWrapper>
+v8::MaybeLocal<v8::Promise> dynamicImportCallback(v8::Local<v8::Context> context,
+                                                  v8::Local<v8::Data> host_defined_options,
+                                                  v8::Local<v8::Value> resource_name,
+                                                  v8::Local<v8::String> specifier,
+                                                  v8::Local<v8::FixedArray> import_assertions);
+
+template <typename TypeWrapper>
 class ModuleRegistryImpl final: public ModuleRegistry {
 public:
-  ModuleRegistryImpl(kj::Own<CompilationObserver> observer) : observer(kj::mv(observer)) {}
+  ModuleRegistryImpl(kj::Own<CompilationObserver> observer) : observer(kj::mv(observer)) { }
+
+  static kj::Own<ModuleRegistryImpl<TypeWrapper>> install(
+      v8::Isolate* isolate,
+      v8::Local<v8::Context> context,
+      kj::Own<CompilationObserver> observer) {
+    auto registry = kj::heap<ModuleRegistryImpl<TypeWrapper>>(kj::mv(observer));
+    context->SetAlignedPointerInEmbedderData(2, registry.get());
+    isolate->SetHostImportModuleDynamicallyCallback(dynamicImportCallback<TypeWrapper>);
+    return kj::mv(registry);
+  }
+
+  static inline ModuleRegistryImpl* from(jsg::Lock& js) {
+    return static_cast<ModuleRegistryImpl*>(
+        js.v8Context()->GetAlignedPointerFromEmbedderData(2));
+  }
+
 
   void setDynamicImportCallback(kj::Function<DynamicImportCallback> func) override {
     dynamicImportHandler = kj::mv(func);
@@ -682,13 +717,6 @@ v8::MaybeLocal<v8::Promise> dynamicImportCallback(v8::Local<v8::Context> context
     return makeRejected(makeInternalError(isolate, kj::mv(ex)));
   }
   KJ_UNREACHABLE;
-}
-
-template <typename TypeWrapper>
-void setModulesForResolveCallback(jsg::Lock& js, ModuleRegistry* table) {
-  KJ_ASSERT(table != nullptr);
-  js.v8Context()->SetAlignedPointerInEmbedderData(2, table);
-  js.v8Isolate->SetHostImportModuleDynamicallyCallback(dynamicImportCallback<TypeWrapper>);
 }
 
 ModuleRegistry* getModulesForResolveCallback(v8::Isolate* isolate);

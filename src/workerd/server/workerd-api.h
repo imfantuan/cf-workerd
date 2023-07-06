@@ -158,8 +158,9 @@ private:
   kj::Array<Worker::Script::CompiledGlobal> compileScriptGlobals(
       jsg::Lock& lock, config::Worker::Reader conf,
       Worker::ValidationErrorReporter& errorReporter) const;
-  kj::Own<jsg::ModuleRegistry> compileModules(
-      jsg::Lock& lock, config::Worker::Reader conf,
+  void compileModules(
+      jsg::Lock& lock,
+      config::Worker::Reader conf,
       Worker::ValidationErrorReporter& errorReporter,
       capnp::List<config::Extension>::Reader extensions) const;
 };

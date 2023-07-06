@@ -906,7 +906,10 @@ public:
     // Expose the type of the global scope in the global scope itself.
     exposeGlobalScopeType(isolate, context);
 
-    return JsContext<T>(context, kj::mv(ptr));
+    auto observer = kj::refcounted<NoopCompilationObserver>();
+    auto moduleManager = ModuleRegistryImpl<TypeWrapper>::install(isolate, context, kj::mv(observer));
+
+    return JsContext<T>(context, kj::mv(ptr), kj::mv(moduleManager));
   }
 
   kj::Maybe<T&> tryUnwrap(
